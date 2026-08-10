@@ -1,6 +1,5 @@
 import express from 'express';
 import path from 'path';
-import { createServer as createViteServer } from 'vite';
 import { GoogleGenAI, Type } from '@google/genai';
 import axios from 'axios';
 import * as cheerio from 'cheerio';
@@ -10,6 +9,25 @@ const app = express();
 const PORT = 3000;
 
 app.use(express.json());
+
+// CORS & Netlify Functions Path Rewrite Middleware
+app.use((req, res, next) => {
+  res.header('Access-Control-Allow-Origin', '*');
+  res.header('Access-Control-Allow-Headers', 'Origin, X-Requested-With, Content-Type, Accept, Authorization');
+  res.header('Access-Control-Allow-Methods', 'GET, POST, PUT, DELETE, OPTIONS');
+  if (req.method === 'OPTIONS') {
+    return res.status(200).end();
+  }
+
+  // Rewrite Netlify function URLs (e.g. /.netlify/functions/api/scrape-leads -> /api/scrape-leads)
+  if (req.url.startsWith('/.netlify/functions/api')) {
+    req.url = req.url.replace(/^\/\.netlify\/functions\/api/, '/api');
+    if (!req.url.startsWith('/api')) {
+      req.url = `/api${req.url}`;
+    }
+  }
+  next();
+});
 
 // Initialize Gemini Client
 const ai = new GoogleGenAI({
@@ -509,9 +527,17 @@ ProspectPilot`,
   }
 });
 
-// Setup Vite Development Server or Production Static Serving
+// Setup Vite Development Server or Production Static Serving (Only for standalone node runtime)
+const isServerless = Boolean(
+  process.env.NETLIFY ||
+  process.env.AWS_LAMBDA_FUNCTION_NAME ||
+  process.env.LAMBDA_TASK_ROOT ||
+  process.env.FUNCTIONS_WORKER_RUNTIME
+);
+
 async function startServer() {
   if (process.env.NODE_ENV !== 'production') {
+    const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: 'spa',
@@ -526,14 +552,14 @@ async function startServer() {
   }
 
   // Standalone server start
-  if (process.env.NODE_ENV !== 'test' && !process.env.LAMBDA_TASK_ROOT) {
-    app.listen(PORT, '0.0.0.0', () => {
-      console.log(`ProspectPilot server active on http://0.0.0.0:${PORT}`);
-    });
-  }
+  app.listen(PORT, '0.0.0.0', () => {
+    console.log(`ProspectPilot server active on http://0.0.0.0:${PORT}`);
+  });
 }
 
-startServer();
+if (!isServerless) {
+  startServer();
+}
 
 // Serverless handler export
 export const handler = serverless(app);
